@@ -42,6 +42,8 @@ final public class InventoryDispatcher {
         }
 
         if ((timemout & 1) == 0) {
+            // send contents on every attempt before sending inventory for better content loading
+            runnable.run();
             for (DataPacket packet : packets) {
                 player.directDataPacket(packet);
             }
