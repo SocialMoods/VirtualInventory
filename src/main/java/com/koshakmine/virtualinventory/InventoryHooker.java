@@ -87,7 +87,7 @@ public class InventoryHooker {
         boolean cancelled = false;
 
         try {
-            Field field = player.getClass().getDeclaredField("windowIndex");
+            Field field = this.findField(player.getClass(), "windowIndex");
             field.setAccessible(true);
             BiMap<Integer, Inventory> windows = HashBiMap.create((BiMap<Integer, Inventory>) field.get(player));
 
@@ -122,5 +122,19 @@ public class InventoryHooker {
         }
 
         return cancelled;
+    }
+
+    private Field findField(Class<?> clazz, String name) throws NoSuchFieldException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                Field f = current.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
     }
 }
