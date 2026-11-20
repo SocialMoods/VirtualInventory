@@ -3,9 +3,13 @@ package com.koshakmine.virtualinventory;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.entity.custom.EntityDefinition;
+import cn.nukkit.event.inventory.InventoryTransactionEvent;
 import cn.nukkit.event.player.PlayerQuitEvent;
 import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.inventory.Inventory;
+import cn.nukkit.inventory.PlayerUIComponent;
+import cn.nukkit.inventory.transaction.action.InventoryAction;
+import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import cn.nukkit.network.protocol.ContainerClosePacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.InventoryTransactionPacket;
@@ -30,6 +34,7 @@ public class InventoryHooker {
 
         pluginManager.subscribeEvent(PlayerQuitEvent.class, this::onQuit, plugin);
         pluginManager.subscribeEvent(DataPacketReceiveEvent.class, this::onDataPacketReceive, plugin);
+        pluginManager.subscribeEvent(InventoryTransactionEvent.class, this::onInventoryTransaction, plugin);
     }
 
     private void onQuit(PlayerQuitEvent ev) {
@@ -58,7 +63,7 @@ public class InventoryHooker {
             }
             return;
         }
-        if ((pk instanceof InventoryTransactionPacket transactionPacket)) {
+        if (pk instanceof InventoryTransactionPacket transactionPacket && !ServerAuthoritativeInventory.isEnabled(player)) {
             if (transactionPacket.transactionType != InventoryTransactionPacket.TYPE_NORMAL) return;
             if (transactionPacket.actions.length > 100) {
                 player.kick("disconnectionScreen.badPacket");
@@ -81,6 +86,46 @@ public class InventoryHooker {
                 }
             }
         }
+    }
+
+    private void onInventoryTransaction(InventoryTransactionEvent event) {
+        Player player = event.getTransaction().getSource();
+        if (event.isCancelled() || !ServerAuthoritativeInventory.isEnabled(player)) {
+            return;
+        }
+
+        AbstractVirtualInventory inventory = InventoryManager.getInstance().getInventory(player);
+        if (inventory == null || !inventory.isViewer(player)) {
+            return;
+        }
+
+        int windowId = inventory.getWindowId(player);
+        Inventory window = player.getWindowById(windowId);
+        if (!(window instanceof InventoryAdapter adapter) || adapter.getVirtualInventory() != inventory) {
+            return;
+        }
+
+        for (InventoryAction action : event.getTransaction().getActionList()) {
+            if (action instanceof SlotChangeAction change
+                    && (isCreativeOutput(player, change) || inventory.containsItemContainer(change.getInventory()))) {
+                event.setCancelled();
+                return;
+            }
+        }
+
+        for (InventoryAction action : event.getTransaction().getActionList()) {
+            if (action instanceof SlotChangeAction change && change.getInventory() == adapter
+                    && (!inventory.handleTransaction(player, change.getSlot(), change.getTargetItem())
+                    || !inventory.isViewer(player) || player.getWindowById(windowId) != adapter)) {
+                event.setCancelled();
+                return;
+            }
+        }
+    }
+
+    private boolean isCreativeOutput(Player player, SlotChangeAction change) {
+        return player.isCreative() && change.getInventory() == player.getUIInventory()
+                && change.getSlot() == PlayerUIComponent.CREATED_ITEM_OUTPUT_UI_SLOT;
     }
 
     private boolean processTransaction(Player player, NetworkInventoryAction[] actions) {

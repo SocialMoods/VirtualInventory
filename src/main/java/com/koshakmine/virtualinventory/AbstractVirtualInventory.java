@@ -1,6 +1,8 @@
 package com.koshakmine.virtualinventory;
 
 import cn.nukkit.Player;
+import cn.nukkit.inventory.Inventory;
+import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.protocol.ContainerClosePacket;
 import cn.nukkit.network.protocol.DataPacket;
@@ -15,8 +17,12 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -41,6 +47,10 @@ abstract public class AbstractVirtualInventory {
 
     @Setter(AccessLevel.NONE)
     private Item[] contents;
+
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean trackStackIds;
 
     @Getter(AccessLevel.NONE)
     private Predicate<ItemHandler> defaultItemHandler = handler -> true;
@@ -79,6 +89,10 @@ abstract public class AbstractVirtualInventory {
             return Item.AIR_ITEM;
         }
 
+        if (this.trackStackIds && !item.isNull() && !ServerAuthoritativeInventory.hasStackId(item)) {
+            item = ServerAuthoritativeInventory.newStack(item);
+            contents[slot] = item;
+        }
         return item;
     }
 
@@ -87,6 +101,21 @@ abstract public class AbstractVirtualInventory {
     }
 
     public boolean setItem(int slot, Item item, boolean sync) {
+        return this.setItem(slot, item, sync, false);
+    }
+
+    boolean setItemFromAdapter(int slot, Item item, boolean sync) {
+        if (!this.trackStackIds) {
+            return this.setItem(slot, item, sync);
+        }
+        return this.setItem(slot, item, sync, true);
+    }
+
+    boolean tracksStackIds() {
+        return this.trackStackIds;
+    }
+
+    private boolean setItem(int slot, Item item, boolean sync, boolean preserveStackId) {
         if (slot < 0 || slot >= size) {
             return false;
         }
@@ -95,6 +124,9 @@ abstract public class AbstractVirtualInventory {
             item = Item.AIR_ITEM;
         }
 
+        if (this.trackStackIds && !item.isNull() && (!preserveStackId || !ServerAuthoritativeInventory.hasStackId(item))) {
+            item = ServerAuthoritativeInventory.newStack(item);
+        }
         contents[slot] = item;
         if (sync) syncSlot(slot);
         return true;
@@ -130,6 +162,15 @@ abstract public class AbstractVirtualInventory {
         int winId = player.addWindow(adapter);
         if(winId <= -1) return;
 
+        if (ServerAuthoritativeInventory.isEnabled(player) && !this.trackStackIds) {
+            this.trackStackIds = true;
+            for (int slot = 0; slot < this.size; slot++) {
+                Item item = this.contents[slot];
+                if (item != null && !item.isNull()) {
+                    this.contents[slot] = ServerAuthoritativeInventory.newStack(item);
+                }
+            }
+        }
         windowIds.put(player, winId);
         byte windowId = (byte) winId;
 
@@ -225,7 +266,14 @@ abstract public class AbstractVirtualInventory {
         var pk = new InventoryContentPacket();
         pk.containerNameData = new FullContainerName(getSlotType(), null);
         pk.storageItem = Item.AIR_ITEM;
-        pk.slots = contents;
+        if (this.trackStackIds) {
+            pk.slots = new Item[this.size];
+            for (int slot = 0; slot < this.size; slot++) {
+                pk.slots[slot] = this.getItem(slot);
+            }
+        } else {
+            pk.slots = contents;
+        }
 
         for (Player viewer : new ArrayList<>(viewers)) {
             if (!viewer.isConnected()) {
@@ -240,6 +288,27 @@ abstract public class AbstractVirtualInventory {
         }
     }
 
+    boolean containsItemContainer(Inventory inventory) {
+        if (!(inventory.getHolder() instanceof Item)) {
+            return false;
+        }
+        return containsItemContainer(Arrays.asList(this.contents), inventory,
+                Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static boolean containsItemContainer(Iterable<Item> items, Inventory target, Set<Inventory> visited) {
+        for (Item item : items) {
+            if (item instanceof InventoryHolder holder) {
+                Inventory nested = holder.getInventory();
+                if (nested == target || nested != null && visited.add(nested)
+                        && containsItemContainer(nested.getContents().values(), target, visited)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public boolean isViewer(Player player) {
         return viewers.contains(player);
     }
@@ -248,7 +317,11 @@ abstract public class AbstractVirtualInventory {
         if (slot < 0 || slot >= size) return false;
         if (!viewers.contains(player)) return false;
 
-        var event = new ItemHandler(this, player, slot, getItem(slot), newItem);
+        Item oldItem = this.getItem(slot);
+        if (this.trackStackIds) {
+            oldItem = oldItem.clone();
+        }
+        var event = new ItemHandler(this, player, slot, oldItem, newItem);
 
         if(slotItemHandlers.containsKey(slot)) return slotItemHandlers.get(slot).test(event);
 

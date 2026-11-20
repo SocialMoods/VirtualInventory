@@ -12,6 +12,7 @@ public class InventoryAdapter implements Inventory {
 
     private final AbstractVirtualInventory v;
     private InventoryHolder holder;
+    private boolean closed;
 
     public InventoryAdapter(AbstractVirtualInventory v) {
         this.v = v;
@@ -43,8 +44,12 @@ public class InventoryAdapter implements Inventory {
 
     @Override
     public boolean setItem(int index, Item item, boolean send) {
-        v.setItem(index, item, send);
-        return true;
+        return (!v.tracksStackIds() || !this.closed) && v.setItemFromAdapter(index, item, send);
+    }
+
+    // Lumi uses this method to roll back an SAI request, including after the window closes.
+    public void setItemForce(int index, Item item) {
+        v.setItemFromAdapter(index, item, false);
     }
 
     @Override
@@ -288,6 +293,9 @@ public class InventoryAdapter implements Inventory {
 
     @Override
     public boolean clear(int slot, boolean send) {
+        if (v.tracksStackIds()) {
+            return this.setItem(slot, Item.AIR_ITEM, send);
+        }
         if (slot < 0 || slot >= getSize()) return false;
         Item cur = v.getItem(slot);
         boolean had = cur != null && !cur.isNull() && cur.getId() != 0;
@@ -351,6 +359,7 @@ public class InventoryAdapter implements Inventory {
 
     @Override
     public void onOpen(Player player) {
+        this.closed = false;
     }
 
     @Override
@@ -360,6 +369,7 @@ public class InventoryAdapter implements Inventory {
 
     @Override
     public void onClose(Player player) {
+        this.closed = true;
         v.onClose(player);
     }
 
